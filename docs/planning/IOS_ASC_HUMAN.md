@@ -24,7 +24,7 @@ Paste from `IOS_ASC_LISTING_1.0.md`:
 - [ ] Price: Free
 - [ ] Promotional text + description + keywords
 - [ ] Copyright: `2026 John Fodchuk` (or legal entity)
-- [ ] App Privacy: **Data Not Collected** (native offline 1.0)
+- [ ] App Privacy for **1.1**: Email Address and User Content (cloud saves), linked to the user, not used for tracking, App Functionality. Sign-in stays optional.
 - [ ] Age rating questionnaire (see listing doc)
 - [ ] Sign-in required: **No**
 - [ ] Screenshots: upload `store-assets/ios/screenshots/iphone-6.7/` (landscape 2796×1290)
@@ -60,7 +60,7 @@ npm run cap:open:ios
 |-------|--------|
 | Bundle ID | `com.playenergyepoch.app` |
 | Display name | Energy Epoch |
-| Version | 1.0 |
+| Version | 1.1 (build 2) |
 | Devices | **iPhone only** |
 | Orientation | **Landscape only** |
 | Engine | Path W Capacitor (not Unity) |

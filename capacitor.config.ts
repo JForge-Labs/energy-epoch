@@ -11,7 +11,7 @@ const config: CapacitorConfig = {
   appName: "Energy Epoch",
   webDir: "dist",
   server: {
-    // Packaged app loads local dist/ only (offline after install).
+    // Packaged app loads local dist/. Cloud sign-in calls https://app.playenergyepoch.com.
     androidScheme: "https",
     iosScheme: "https",
   },

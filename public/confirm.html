@@ -13,9 +13,11 @@
     <h2 style="color:#d4a017;letter-spacing:.06em;margin:0 0 .8rem">ENERGY EPOCH</h2>
     <p id="msg" style="color:#9aa392;min-height:1.4em">Signing you in…</p>
     <button id="go" style="display:none;font:inherit;font-weight:700;padding:.7rem 1.4rem;background:#d4a017;border:none;color:#1a1610;border-radius:10px;cursor:pointer">Confirm sign-in</button>
+    <a id="open-app" href="#" style="display:none;margin-top:1rem;font:inherit;font-weight:700;padding:.7rem 1.4rem;background:#d4a017;border:none;color:#1a1610;border-radius:10px;text-decoration:none">Open Energy Epoch</a>
   </div>
   <script>
     var msg = document.getElementById("msg"), go = document.getElementById("go");
+    var openApp = document.getElementById("open-app");
     // Token is sanitised to the hex alphabet the server minted.
     var token = (new URLSearchParams(location.search).get("token") || "").replace(/[^a-f0-9]/g, "");
     // Absolute post-login destinations — never relative "/".
@@ -44,6 +46,18 @@
           if (onAdmin || next === "admin") {
             msg.textContent = "Signed in! Opening admin…";
             location.replace(ADMIN_HOME);
+            return;
+          }
+          // Native app: hand the one-time code back through the custom URL scheme.
+          // The app redeems it; do not also start a browser game session here.
+          if (next === "native") {
+            var nativeHandoff = (data && data.handoff) ? String(data.handoff).replace(/[^a-f0-9]/gi, "") : "";
+            if (!nativeHandoff) throw new Error("Sign-in failed");
+            var appUrl = "energyepoch://auth?h=" + nativeHandoff;
+            msg.textContent = "Signed in! Returning to the Energy Epoch app…";
+            openApp.href = appUrl;
+            openApp.style.display = "inline-block";
+            location.replace(appUrl);
             return;
           }
           msg.textContent = "Signed in! Loading the game…";

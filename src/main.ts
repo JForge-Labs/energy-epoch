@@ -1,15 +1,51 @@
 import "./styles.css";
+import { App } from "@capacitor/app";
 import { Capacitor } from "@capacitor/core";
 import { Haptics, ImpactStyle } from "@capacitor/haptics";
 import { clampCamera, createCamera, screenToWorld } from "./game/camera";
 import { Game, type GameSnapshot } from "./game/Game";
 
-// The packaged iOS/Android app bundles dist/ and has no backend origin, so
-// accounts/cloud saves don't apply — run offline with local saves only.
-// ?store=1 forces the same shell for App Store screenshot capture (web).
-const IS_NATIVE =
-  Capacitor.isNativePlatform() ||
-  new URLSearchParams(location.search).has("store");
+// ?store=1 forces the offline screenshot shell (no gate, no account).
+const STORE_SHOT = new URLSearchParams(location.search).has("store");
+const IS_NATIVE_APP = Capacitor.isNativePlatform();
+
+/** Production API. The packaged app's origin is https://localhost, not app.*. */
+const API_ORIGIN = IS_NATIVE_APP ? "https://app.playenergyepoch.com" : "";
+const NATIVE_SESSION_KEY = "ee_native_session";
+
+function apiUrl(path: string): string {
+  return `${API_ORIGIN}${path}`;
+}
+
+function nativeSession(): string | null {
+  if (!IS_NATIVE_APP) return null;
+  const token = localStorage.getItem(NATIVE_SESSION_KEY);
+  return token && /^[a-f0-9]{64}$/i.test(token) ? token.toLowerCase() : null;
+}
+
+function setNativeSession(token: string | null): void {
+  if (!IS_NATIVE_APP) return;
+  if (token && /^[a-f0-9]{64}$/i.test(token)) {
+    localStorage.setItem(NATIVE_SESSION_KEY, token.toLowerCase());
+  } else {
+    localStorage.removeItem(NATIVE_SESSION_KEY);
+  }
+}
+
+/** Same-origin on the web; cross-origin Bearer calls from the native shell. */
+async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  if (IS_NATIVE_APP) {
+    headers.set("x-ee-client", "native");
+    const token = nativeSession();
+    if (token) headers.set("authorization", `Bearer ${token}`);
+  }
+  return fetch(apiUrl(path), {
+    ...init,
+    headers,
+    credentials: IS_NATIVE_APP ? "omit" : "include",
+  });
+}
 
 /** Light tap feedback on native (Done / tool release). No-op on web. */
 function lightHaptic(): void {
@@ -1019,9 +1055,8 @@ async function ensureGamertag() {
     ?.trim();
   if (!name) return;
   try {
-    const r = await fetch("/api/profile", {
+    const r = await apiFetch("/api/profile", {
       method: "PUT",
-      credentials: "include",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name }),
     });
@@ -1044,7 +1079,7 @@ function showGate(show: boolean) {
 
 async function apiMe(): Promise<AuthState> {
   try {
-    const r = await fetch("/api/me", { credentials: "include" });
+    const r = await apiFetch("/api/me");
     if (r.status === 401) {
       account = null;
       refreshAccountUI();
@@ -1067,9 +1102,8 @@ async function apiMeAfterSignIn(): Promise<AuthState> {
   const handoff = (params.get("h") || "").replace(/[^a-f0-9]/gi, "");
   if (handoff) {
     try {
-      await fetch("/api/auth/handoff", {
+      await apiFetch("/api/auth/handoff", {
         method: "POST",
-        credentials: "include",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ handoff }),
       });
@@ -1094,9 +1128,8 @@ function pushCloudSave() {
     try {
       const raw = localStorage.getItem(activeSaveKey());
       if (!raw) return;
-      await fetch(`/api/saves/${encodeURIComponent(profiles.active)}`, {
+      await apiFetch(`/api/saves/${encodeURIComponent(profiles.active)}`, {
         method: "PUT",
-        credentials: "include",
         headers: {
           "x-map": encodeURIComponent(game.config.mapName ?? "Prairie"),
           "x-save-version": String(SAVE_VERSION),
@@ -1114,7 +1147,7 @@ function pushCloudSave() {
 async function pullCloudSaves() {
   if (!account) return;
   try {
-    const r = await fetch("/api/saves", { credentials: "include" });
+    const r = await apiFetch("/api/saves");
     if (!r.ok) return;
     const { saves } = (await r.json()) as { saves: { slot: string; updatedAt: number }[] };
     let listChanged = false;
@@ -1124,9 +1157,7 @@ async function pullCloudSaves() {
       const localRaw = localStorage.getItem(key);
       const localTs = localRaw ? (JSON.parse(localRaw).updatedAt ?? 0) : -1;
       if (s.updatedAt <= localTs) continue;
-      const blobR = await fetch(`/api/saves/${encodeURIComponent(s.slot)}`, {
-        credentials: "include",
-      });
+      const blobR = await apiFetch(`/api/saves/${encodeURIComponent(s.slot)}`);
       if (!blobR.ok) continue;
       localStorage.setItem(key, await gunzip(await blobR.blob()));
       if (!profiles.names.includes(s.slot)) {
@@ -1149,10 +1180,11 @@ accountBtn.addEventListener("click", async () => {
   if (account) {
     if (window.confirm("Sign out? Local saves stay on this device.")) {
       try {
-        await fetch("/api/logout", { method: "POST", credentials: "include" });
+        await apiFetch("/api/logout", { method: "POST" });
       } catch {
         /* ignore */
       }
+      setNativeSession(null);
       account = null;
       refreshAccountUI();
       flash("Signed out. Local play still works.");
@@ -1162,24 +1194,91 @@ accountBtn.addEventListener("click", async () => {
   const email = window.prompt("Email for cloud saves (we'll send a sign-in link):")?.trim();
   if (!email) return;
   try {
-    await fetch("/api/auth/request", {
+    await apiFetch("/api/auth/request", {
       method: "POST",
-      credentials: "include",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email }),
+      body: JSON.stringify(IS_NATIVE_APP ? { email, next: "native" } : { email }),
     });
-    flash("Sign-in link sent — check your email (and your spam folder). Expires in 15 min.");
+    flash(
+      IS_NATIVE_APP
+        ? "Sign-in link sent. Open it on this iPhone — it returns you to Energy Epoch. Expires in 15 min."
+        : "Sign-in link sent — check your email (and your spam folder). Expires in 15 min.",
+    );
   } catch {
-    flash("Cloud saves need the deployed site — can't reach the server here.");
+    flash("Cloud saves need a connection — can't reach the server here.");
   }
 });
 
+function handoffFromAppUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "energyepoch:") return "";
+    return (parsed.searchParams.get("h") || "").replace(/[^a-f0-9]/gi, "");
+  } catch {
+    return "";
+  }
+}
+
+/** Redeem the one-time code delivered by energyepoch://auth?h=… */
+async function redeemNativeHandoff(handoff: string): Promise<void> {
+  try {
+    const r = await apiFetch("/api/auth/handoff", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ handoff }),
+    });
+    if (!r.ok) {
+      flash("Sign-in link expired or already used. Request a new one from ⋯ → Sign in.");
+      return;
+    }
+    const data = (await r.json()) as { token?: string };
+    if (!data.token) {
+      flash("Couldn't finish sign-in. Request a new link.");
+      return;
+    }
+    setNativeSession(data.token);
+    const state = await apiMe();
+    if (state === "in") {
+      showGate(false);
+      await pullCloudSaves();
+      void ensureGamertag();
+      flash(`Signed in as ${account?.name || account?.email}. Your games & maps now sync.`);
+    } else {
+      flash("Couldn't attach your session. Request a new sign-in link.");
+    }
+  } catch {
+    flash("Couldn't finish sign-in. Check your connection and try again.");
+  }
+}
+
+async function bootNativeAccount(): Promise<void> {
+  void App.addListener("appUrlOpen", (event) => {
+    const handoff = handoffFromAppUrl(event.url);
+    if (handoff) void redeemNativeHandoff(handoff);
+  });
+  const launch = await App.getLaunchUrl().catch(() => undefined);
+  const launchHandoff = launch?.url ? handoffFromAppUrl(launch.url) : "";
+  if (launchHandoff) {
+    await redeemNativeHandoff(launchHandoff);
+    return;
+  }
+  const state = await apiMe();
+  if (state === "in") {
+    void pullCloudSaves();
+    void ensureGamertag();
+  }
+}
+
 // On load: check the session and either open the game, gate it, or fail open.
-// Native app: skip auth entirely — offline, local saves, no gate, no cloud.
-if (IS_NATIVE) {
-  showGate(false); // offline app: no gate, no cloud, local saves only
+// Native app: play immediately; optional sign-in lives in the ⋯ menu.
+// ?store=1 stays offline so App Store screenshots never show account UI.
+if (STORE_SHOT) {
+  showGate(false);
   accountBtn.hidden = true;
   accountTag.hidden = true;
+} else if (IS_NATIVE_APP) {
+  showGate(false);
+  void bootNativeAccount();
 } else {
   const params = new URLSearchParams(location.search);
   const justSignedIn = params.has("signedin");
@@ -1230,11 +1329,10 @@ gateForm.addEventListener("submit", async (e) => {
   if (!email) return;
   gateStatus.textContent = "Sending…";
   try {
-    await fetch("/api/auth/request", {
+    await apiFetch("/api/auth/request", {
       method: "POST",
-      credentials: "include",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email }),
+      body: JSON.stringify(IS_NATIVE_APP ? { email, next: "native" } : { email }),
     });
     gateStatus.textContent =
       "Link sent! Check your email — and your spam folder. Expires in 15 min. Open the link on this device.";
