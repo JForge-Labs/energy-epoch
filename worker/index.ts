@@ -138,12 +138,49 @@ function adminBase(env: Env): string {
   return env.ADMIN_URL || "https://admin.playenergyepoch.com";
 }
 function getSessionId(req: Request): string | null {
+  // Native app (Capacitor origin is not app.playenergyepoch.com) sends the
+  // session id as a Bearer token. Browsers keep using the HttpOnly cookie.
+  const auth = req.headers.get("authorization") ?? "";
+  const bearer = /^Bearer\s+([a-f0-9]{64})$/i.exec(auth);
+  if (bearer) return bearer[1].toLowerCase();
   const raw = req.headers.get("cookie") ?? "";
   for (const part of raw.split(/;\s*/)) {
     const [k, v] = part.split("=");
     if (k === COOKIE && v) return v;
   }
   return null;
+}
+
+/** Capacitor iOS/Android WebView origins that call /api cross-origin. */
+const NATIVE_ORIGINS = new Set([
+  "https://localhost",
+  "http://localhost",
+  "capacitor://localhost",
+  "ionic://localhost",
+]);
+
+function nativeCorsOrigin(req: Request): string | null {
+  const origin = req.headers.get("origin") ?? "";
+  return NATIVE_ORIGINS.has(origin) ? origin : null;
+}
+
+function withNativeCors(req: Request, res: Response): Response {
+  const origin = nativeCorsOrigin(req);
+  if (!origin) return res;
+  const headers = new Headers(res.headers);
+  headers.set("Access-Control-Allow-Origin", origin);
+  headers.append("Vary", "Origin");
+  headers.set(
+    "Access-Control-Allow-Headers",
+    "authorization, content-type, x-ee-client, x-map, x-save-version",
+  );
+  headers.set("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS");
+  headers.set("Access-Control-Max-Age", "86400");
+  return new Response(res.body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers,
+  });
 }
 
 async function currentUser(
@@ -182,8 +219,7 @@ async function sendMagicLink(env: Env, email: string, link: string): Promise<voi
   });
 }
 
-export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
+async function handleRequest(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
 
     // Host split:
@@ -263,6 +299,7 @@ export default {
         };
         const email = normEmail(body.email);
         const nextAdmin = body.next === "admin";
+        const nextNative = body.next === "native";
         // Enumeration-safe: always return 200, regardless of validity.
         // Admin flow: only ever email the allowlisted operator.
         if (validEmail(email) && (!nextAdmin || isAdminEmail(email))) {
@@ -276,7 +313,8 @@ export default {
             .run();
           // Link points at the STATIC /confirm page; that page fetch()es consume.
           const base = nextAdmin ? adminBase(env) : env.APP_URL;
-          const link = `${base}/confirm?token=${token}${nextAdmin ? "&next=admin" : ""}`;
+          const nextQ = nextAdmin ? "&next=admin" : nextNative ? "&next=native" : "";
+          const link = `${base}/confirm?token=${token}${nextQ}`;
           await sendMagicLink(env, email, link).catch(() => {});
         }
         return json({ ok: true });
@@ -403,7 +441,11 @@ export default {
         }
         const headers = new Headers({ "content-type": "application/json" });
         appendSessionCookies(headers, row.session_id, req);
-        return new Response(JSON.stringify({ ok: true }), { status: 200, headers });
+        // Native WebView cannot rely on the cross-site cookie. Return the
+        // session id only to the app client that presents the one-time handoff.
+        const native = (req.headers.get("x-ee-client") ?? "").toLowerCase() === "native";
+        const payload = native ? { ok: true, token: row.session_id } : { ok: true };
+        return new Response(JSON.stringify(payload), { status: 200, headers });
       }
 
       // --- GET /api/me ---
@@ -567,5 +609,16 @@ export default {
     } catch {
       return json({ error: "server error" }, 500);
     }
+}
+
+export default {
+  async fetch(req: Request, env: Env): Promise<Response> {
+    const url = new URL(req.url);
+    if (req.method === "OPTIONS" && url.pathname.startsWith("/api/")) {
+      return withNativeCors(req, new Response(null, { status: 204 }));
+    }
+    const res = await handleRequest(req, env);
+    if (url.pathname.startsWith("/api/")) return withNativeCors(req, res);
+    return res;
   },
 };
